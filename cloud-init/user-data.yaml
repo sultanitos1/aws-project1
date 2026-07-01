@@ -1,0 +1,76 @@
+#cloud-config
+package_update: true
+
+bootcmd:
+  - systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
+
+packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-compose-plugin
+  - fail2ban
+
+write_files:
+  - path: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    content: |
+      {
+        "metrics": {
+          "metrics_collected": {
+            "mem": { "measurement": ["mem_used_percent"] },
+            "disk": { "measurement": ["disk_used_percent"], "resources": ["/"] }
+          }
+        }
+      }
+
+  - path: /opt/app/Dockerfile
+    content: |
+      FROM nginx:1.27-alpine
+      COPY index.html /usr/share/nginx/html/index.html
+
+  - path: /opt/app/index.html
+    content: |
+      <!DOCTYPE html>
+      <html>
+      <head><title>AWS Project 1</title></head>
+      <body>
+        <h1>AWS Project 1</h1>
+        <p>Instance: ubuntu.company.internal</p>
+        <p>Built by: Terraform + cloud-init</p>
+      </body>
+      </html>
+
+  - path: /opt/app/docker-compose.yml
+    content: |
+      services:
+        app:
+          build: .
+          container_name: sample-app
+          restart: unless-stopped
+          ports:
+            - "80:80"
+
+  - path: /etc/update-motd.d/99-docker-access
+    content: |
+      #!/bin/sh
+      if ! groups | grep -q docker; then
+        echo "Run 'newgrp docker' or log out/in for docker group access."
+      fi
+    permissions: '0755'
+
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  - timeout 60 sh -c 'until docker info >/dev/null 2>&1; do sleep 2; done'
+  - wget -q https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb -O /tmp/cwagent.deb
+  - dpkg -i -E /tmp/cwagent.deb
+  - /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+  - docker compose -f /opt/app/docker-compose.yml up -d
+  - 'docker info >/dev/null 2>&1 && echo "Docker OK" || echo "Docker FAILED"'
+  - 'curl -sf http://localhost:80 >/dev/null 2>&1 && echo "Nginx OK" || echo "Nginx FAILED"'
+
+final_message: "Cloud-init completed at $TIMESTAMP. Exit code: $EXITCODE"
